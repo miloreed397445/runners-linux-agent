@@ -1,6 +1,8 @@
 import importlib.util
 from pathlib import Path
 import sys
+import signal
+import subprocess
 import unittest
 from unittest.mock import Mock, patch
 
@@ -52,6 +54,36 @@ class DualAgentTests(unittest.TestCase):
         with patch.object(run_dual.os, "killpg", side_effect=lambda pid, sig: order.append("signal " + str(pid))):
             run_dual.stop_children(children)
         self.assertEqual(order, ["signal 10", "signal 20", "wait billy", "wait hetp"])
+
+    def test_finished_child_does_not_receive_another_signal(self):
+        finished, active = Mock(pid=10), Mock(pid=20)
+        finished.poll.return_value = 0
+        active.poll.return_value = None
+        with patch.object(run_dual.os, "killpg") as send:
+            run_dual.stop_children([("billy", finished), ("hetp", active)])
+        send.assert_called_once_with(20, signal.SIGTERM)
+        finished.wait.assert_called_once()
+        active.wait.assert_called_once()
+
+    def test_exit_during_signal_does_not_skip_the_other_fleet(self):
+        first, second = Mock(pid=10), Mock(pid=20)
+        first.poll.return_value = second.poll.return_value = None
+        with patch.object(run_dual.os, "killpg", side_effect=[ProcessLookupError, None]) as send:
+            run_dual.stop_children([("billy", first), ("hetp", second)])
+        self.assertEqual(send.call_count, 2)
+        first.wait.assert_called_once()
+        second.wait.assert_called_once()
+
+    def test_slow_child_is_killed_without_skipping_its_sibling(self):
+        first, second = Mock(pid=10), Mock(pid=20)
+        first.poll.return_value = second.poll.return_value = None
+        first.wait.side_effect = [subprocess.TimeoutExpired("billy", 1), 0]
+        with patch.object(run_dual.os, "killpg") as send:
+            run_dual.stop_children([("billy", first), ("hetp", second)], grace=0)
+        self.assertEqual([tuple(call.args) for call in send.call_args_list],
+                         [(10, signal.SIGTERM), (20, signal.SIGTERM), (10, signal.SIGKILL)])
+        self.assertEqual(first.wait.call_count, 2)
+        second.wait.assert_called_once()
 
     def test_invalid_router_ports_are_rejected(self):
         for port in ["0", "65533", "invalid"]:
