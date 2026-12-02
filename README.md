@@ -48,6 +48,19 @@ Use **Actions > Dual-fleet Linux machine > Run workflow** for an immediate run.
 The optional `runtime_minutes` input accepts 30-358 minutes. Disable this workflow
 and cancel its active job to stop this contributed machine.
 
+## Monitor and troubleshoot
+
+Run the read-only health check from this checkout:
+
+```sh
+python3 scripts/fleet_status.py
+```
+
+Add `--json` for structured output, or `--run-id <workflow-run-id>` to verify a
+specific run. A successful check requires one ready agent in each fleet and
+matching workflow run IDs. See the [operating guide](docs/operations.md) for
+status meanings, replacement behavior, and stopping the pool.
+
 ## Validation
 
 ```sh
