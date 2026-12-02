@@ -1,0 +1,40 @@
+name: Dual-fleet Linux machine
+run-name: Dual-fleet machine ${{ github.run_number }}
+
+on:
+  schedule:
+    - cron: '17 * * * *'
+  workflow_dispatch:
+    inputs:
+      runtime_minutes:
+        description: 'Lease for both agents, 30-358 minutes; schedules use 358'
+        required: false
+        default: '358'
+        type: string
+
+permissions:
+  contents: read
+
+# Exactly one active VM, with one pending replacement for this repo.
+concurrency:
+  group: dual-fleet-single-machine
+  cancel-in-progress: false
+
+jobs:
+  machine:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 360
+    env:
+      BILLY_JOIN_TOKEN: ${{ secrets.BILLY_JOIN_TOKEN }}
+      HETP_JOIN_TOKEN: ${{ secrets.HETP_JOIN_TOKEN }}
+      MAX_RUNTIME_MINUTES: ${{ inputs.runtime_minutes || '358' }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Validate both fleets and record the common job deadline
+        run: |
+          python3 scripts/run_dual.py --check
+          echo "JOB_STARTED_AT=$(date +%s)" >> "$GITHUB_ENV"
+      - name: Run both fleet agents on this machine
+        run: python3 -u scripts/run_dual.py

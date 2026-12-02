@@ -1,0 +1,62 @@
+import importlib.util
+from pathlib import Path
+import sys
+import unittest
+from unittest.mock import Mock, patch
+
+SCRIPTS = Path(__file__).parents[1] / "scripts"
+sys.path.insert(0, str(SCRIPTS))
+import run_dual
+import run_agent
+
+
+class DualAgentTests(unittest.TestCase):
+    def env(self):
+        return {"RUNNER_TEMP":"/tmp/job", "BILLY_JOIN_TOKEN":"billy-test-secret",
+                "HETP_JOIN_TOKEN":"hetp-test-secret", "GITHUB_REPOSITORY":"owner/repo",
+                "GITHUB_RUN_ID":"123", "GITHUB_TOKEN":"excluded", "ACTIONS_RUNTIME_TOKEN":"excluded"}
+
+    def test_one_machine_has_distinct_fleet_resources_and_credentials(self):
+        configs = dict(run_dual.configurations(self.env()))
+        self.assertEqual(set(configs), {"billy", "hetp"})
+        self.assertNotEqual(configs["billy"]["RUNNER_TEMP"], configs["hetp"]["RUNNER_TEMP"])
+        self.assertNotEqual(configs["billy"]["ROUTER_PORT"], configs["hetp"]["ROUTER_PORT"])
+        for fleet, own, other in [("billy", "billy-test-secret", "hetp-test-secret"),
+                                  ("hetp", "hetp-test-secret", "billy-test-secret")]:
+            env = configs[fleet]
+            self.assertEqual(env["JOIN_TOKEN"], own)
+            self.assertNotIn(other, env.values())
+            for key in ["BILLY_JOIN_TOKEN", "HETP_JOIN_TOKEN", "GITHUB_TOKEN", "ACTIONS_RUNTIME_TOKEN"]:
+                self.assertNotIn(key, env)
+            args = run_agent.configuration(env)
+            native = run_agent.agent_environment(args[0], args[1], args[3], args[4], 330,
+                       b"binary", Path(env["RUNNER_TEMP"]), env)
+            self.assertEqual(native["ROUTER_PORT"], env["ROUTER_PORT"])
+            self.assertEqual(native["LIFETIME_MIN"], "330")
+            self.assertNotIn(other, native.values())
+
+    def test_missing_either_secret_blocks_startup(self):
+        for missing in ["BILLY_JOIN_TOKEN", "HETP_JOIN_TOKEN"]:
+            env = self.env()
+            del env[missing]
+            with self.assertRaises(ValueError): run_dual.configurations(env)
+
+    def test_both_supervisors_are_signalled_before_waiting(self):
+        order = []
+        children = []
+        for key, pid in [("billy", 10), ("hetp", 20)]:
+            process = Mock(pid=pid)
+            process.poll.return_value = None
+            process.wait.side_effect = lambda timeout, key=key: order.append("wait " + key)
+            children.append((key, process))
+        with patch.object(run_dual.os, "killpg", side_effect=lambda pid, sig: order.append("signal " + str(pid))):
+            run_dual.stop_children(children)
+        self.assertEqual(order, ["signal 10", "signal 20", "wait billy", "wait hetp"])
+
+    def test_invalid_router_ports_are_rejected(self):
+        for port in ["0", "65533", "invalid"]:
+            env={"CONTROL_URL":"https://fleet.example", "JOIN_TOKEN":"sample", "ROUTER_PORT":port}
+            with self.assertRaises(ValueError): run_agent.configuration(env)
+
+
+if __name__ == "__main__": unittest.main()
