@@ -1,79 +1,73 @@
-# Operating the shared fleet machine
+# Operating the three fleet machines
 
-## Check both registrations
-
-From the repository directory, run:
+## Check all workers or one pair
 
 ```sh
 python3 scripts/fleet_status.py
 python3 scripts/fleet_status.py --json
+python3 scripts/fleet_status.py --slot 2
 ```
 
-The check reads the two public status endpoints. It needs no join secret or
-GitHub token and does not change either fleet. Exit code `0` means each fleet
-has exactly one live, ready `github-linux-milo` agent and both labels identify
-the same GitHub workflow run. Exit code `1` means the check found a problem.
-Invalid command-line arguments use exit code `2`.
+The default read-only check requires workers 1, 2, and 3 in both Billy Bishop
+Runners and Hetp Maestro. There must be exactly three live `github-linux-milo`
+registrations in each fleet, with one ready registration for each worker slot.
+Both registrations for a slot must identify the same workflow run. Different
+slots normally have different run IDs.
 
-To confirm a particular workflow run, copy the number from its Actions URL:
+Use `--slot 1`, `--slot 2`, or `--slot 3` to check just one pair. To verify a
+particular Actions run, also pass `--run-id` followed by its current numeric run
+ID. A run ID requires a slot because the workers have independent workflows.
+Exit code 0 means healthy; 1 means a status problem; 2 means invalid arguments.
 
-```sh
-python3 scripts/fleet_status.py --run-id 46904003650
-```
+The check reads public status endpoints, needs no join secret or GitHub token,
+and does not change either fleet. Server numbers can change on replacement.
 
-Use the current run ID each time. The number above is an example, not a fixed
-server identity. Fleet server numbers can change when the VM is replaced.
+## Schedules and replacements
 
-## Understand a replacement
+| Worker | Workflow | Hourly minute, UTC | Concurrency group |
+| --- | --- | --- | --- |
+| 1 | `agents.yml` | 17 | `dual-fleet-single-machine` |
+| 2 | `agents-2.yml` | 37 | `dual-fleet-machine-2` |
+| 3 | `agents-3.yml` | 57 | `dual-fleet-machine-3` |
 
-One workflow job owns one VM. Two native agents share that VM and register it
-independently with Billy Bishop and Hetp. The machine's capacity is shared;
-two server registrations do not double its CPU, memory, or storage.
+The original worker’s workflow remains unchanged. Each lane permits one active
+VM and one waiting replacement. Later triggers may replace an older pending
+request, but do not cancel its active VM. Initial manual leases can be staggered
+with `runtime_minutes`; subsequent scheduled leases use 358 minutes.
 
-The job limit is 360 minutes and the normal agent lease is 358 minutes. Both
-agents advertise their remaining lifetime. At shutdown their supervisors ask
-their own control planes to drain before terminating the native processes.
+Each VM runs two agents with separate credentials, ports, directories, and
+container namespaces. At lease end both supervisors request a drain from their
+own control planes before stopping. A manual cancellation may have less cleanup
+time than a normal lease ending. Scheduling and VM startup can leave a gap
+during a handover.
 
-An hourly trigger maintains a waiting replacement; it does not interrupt the
-current job. The repository concurrency group permits one active job and one
-pending job. A newer trigger can replace an older pending request. Schedules
-are best effort, so allow time for queueing and VM startup during a transition.
+## Diagnose a worker
 
-## Diagnose the status output
-
-| Status | Meaning | Check next |
+| Status | Meaning | Next step |
 | --- | --- | --- |
-| `ready` | One live agent is ready in this fleet. | Compare the run IDs in both rows. |
-| `not_ready` | The agent has connected and is warming up. | Read the active job log and the fleet's server page. |
-| `missing` | No live Milo agent is visible. | Check whether the workflow is running or waiting. |
-| `multiple` | More than one live Milo registration is visible. | Check whether a handover is in progress; rerun after it settles. |
-| `draining` | The current registration is retiring or draining. | Confirm a replacement is pending or starting. |
-| `unavailable` | The endpoint could not be read or its response was invalid. | Check the control-plane URL and the reported HTTP status. |
+| `ready` | One ready agent is visible for this fleet and slot. | Compare its run ID with the other fleet’s row. |
+| `not_ready` | Its agent is connected and warming up. | Read the active Actions job log. |
+| `missing` | No live registration is visible for this slot. | Check its workflow and pending replacement. |
+| `multiple` | More than one registration uses this slot. | Check for an overlapping handover. |
+| `draining` | The current worker is retiring. | Confirm a replacement is pending or starting. |
+| `unavailable` | Status could not be read or was malformed. | Check the control-plane endpoint and HTTP status. |
 
-Two `ready` rows with different run IDs fail the overall check because the
-fleets are following different workflow runs. A ready row whose run ID cannot
-be identified also fails, rather than assuming it matches.
+The full-pool check also rejects unexpected extra live registrations. A healthy
+pair must have identifiable, matching workflow run IDs.
 
-## Inspect and stop the pool
+## Inspect and stop
 
-- [Workflow history](https://github.com/miloreed397445/runners-linux-agent/actions/workflows/agents.yml)
+- [All workflow runs](https://github.com/miloreed397445/runners-linux-agent/actions)
 - [Billy Bishop servers](https://runners.billybishop4-workers.xyz/#/machines)
-- [Hetp servers](https://runners.hetp.dev/#/machines)
+- [Hetp Maestro servers](https://maestro.hetp.dev/#/machines)
 
-Look for the `github-linux-milo` tag and the active workflow run ID. Use the
-workflow's **Run workflow** button to request a replacement if none is waiting.
-The concurrency group keeps that request pending while the current VM runs.
-
-To stop the pool, disable the workflow first and then cancel its pending and
-active runs. Allow both control planes to detect departure and move workloads.
-A manual cancellation can have less cleanup time than a normal lease ending.
-
-## Local checks
+To stop one worker, disable its workflow and cancel that lane’s pending and
+active runs. Disable and cancel all three lanes to stop the complete pool.
+Allow both control planes to detect departure and move workloads.
 
 ```sh
 python3 -m unittest discover -s tests -v
 ```
 
-The tests use sample credentials and mocked processes; they do not start agents
-or change the live fleets. The status command is a separate read-only tool and
-is not part of the worker's startup or scheduling path.
+These checks use sample credentials and mocked processes. They do not start
+agents or modify either live fleet.
